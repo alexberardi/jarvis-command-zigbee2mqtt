@@ -1,7 +1,7 @@
 schema_version: 1
 name: zigbee2mqtt
 display_name: Zigbee (via Zigbee2MQTT)
-description: Zigbee device control via Zigbee2MQTT. Discovers and controls switches, lights, locks, thermostats and covers over your Zigbee mesh.
+description: Zigbee device control via Zigbee2MQTT. Discovers and controls switches, lights, fans, locks, thermostats and covers over your Zigbee mesh.
 version: 0.1.0
 author:
   github: community
@@ -11,6 +11,7 @@ keywords:
   - z2m
   - smart home
   - light
+  - fan
   - switch
   - lock
   - thermostat
