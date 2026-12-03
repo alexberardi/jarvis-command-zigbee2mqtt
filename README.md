@@ -1,6 +1,6 @@
 # Zigbee (via Zigbee2MQTT)
 
-Zigbee device control for [Jarvis](https://github.com/alexberardi/jarvis) through [Zigbee2MQTT](https://www.zigbee2mqtt.io/). It discovers and controls the switches, lights, locks, thermostats and covers you have paired in Zigbee2MQTT. It is the Zigbee counterpart of the Z-Wave (via Z-Wave JS UI) package.
+Zigbee device control for [Jarvis](https://github.com/alexberardi/jarvis) through [Zigbee2MQTT](https://www.zigbee2mqtt.io/). It discovers and controls the switches, lights, fans, locks, thermostats and covers you have paired in Zigbee2MQTT. It is the Zigbee counterpart of the Z-Wave (via Z-Wave JS UI) package.
 
 ## How It Works
 
@@ -15,6 +15,7 @@ Zigbee device control for [Jarvis](https://github.com/alexberardi/jarvis) throug
 |--------|---------|--------------------|
 | switch | turn_on, turn_off, toggle | `switch` |
 | light | turn_on (optional brightness), turn_off, set_brightness, toggle | `light` |
+| fan | turn_on, turn_off, set_mode (a speed: low, medium, high, …) | `fan` |
 | lock | lock, unlock | `lock` |
 | climate | set_temperature, set_hvac_mode | `climate` |
 | cover | open_cover, close_cover, stop_cover | `cover` |
@@ -41,6 +42,7 @@ Once devices are discovered, you can use them with the device control commands:
 - "Turn on the living room lamp"
 - "Set the kitchen light to 40 percent"
 - "Lock the front door"
+- "Set the bedroom fan to high"
 - "Set the bedroom thermostat to 68"
 - "Open the office blinds"
 
@@ -63,3 +65,7 @@ Once devices are discovered, you can use them with the device control commands:
 ## License
 
 MIT
+A device with both a light and a fan (e.g. Inovelli's VZM36 canopy module) shows up as two
+devices, "<name> Light" and "<name> Fan". The light keeps the device's own entity id; the fan's
+ends in `_fan`. A fan wall switch that only drives such a module (e.g. a VZM35-SN) is also
+discovered as a fan: import the module, not both, or you get two fans that can disagree.

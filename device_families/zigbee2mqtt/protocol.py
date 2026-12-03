@@ -16,11 +16,13 @@ from jarvis_command_sdk import (
 from zigbee2mqtt_shared.service import (
     Zigbee2MqttService,
     brightness_max,
-    classify_device,
+    device_parts,
+    domain_for_entity,
     entity_id_for,
     extract_state,
     find_expose,
     ieee_from_entity_id,
+    part_name,
 )
 
 try:
@@ -90,6 +92,22 @@ def _resolve_action(
             return _brightness_payload(params.get("brightness", 100), device)
         if action == "toggle":
             return {"state": "TOGGLE"}, None
+
+    elif domain == "fan":
+        if action == "turn_on":
+            return {"fan_state": "ON"}, None
+        if action == "turn_off":
+            return {"fan_state": "OFF"}, None
+        if action in ("set_mode", "set_speed"):
+            mode: Any = params.get("mode", params.get("value", params.get("speed")))
+            if mode is None:
+                return None, "Missing speed"
+            mode_str: str = str(mode).lower()
+            expose: dict[str, Any] | None = find_expose(device, "fan_mode")
+            allowed: Any = expose.get("values") if expose else None
+            if isinstance(allowed, list) and allowed and mode_str not in allowed:
+                return None, f"Speed '{mode_str}' not supported (allowed: {', '.join(map(str, allowed))})"
+            return {"fan_mode": mode_str}, None
 
     elif domain == "lock":
         if action == "lock":
@@ -165,8 +183,8 @@ class Zigbee2MqttProtocol(IJarvisDeviceProtocol):
 
     protocol_name: str = "zigbee2mqtt"
     friendly_name: str = "Zigbee (via Zigbee2MQTT)"
-    description: str = "Control Zigbee lights, switches, locks, thermostats and covers through Zigbee2MQTT."
-    supported_domains: list[str] = ["switch", "light", "lock", "climate", "cover"]
+    description: str = "Control Zigbee lights, switches, fans, locks, thermostats and covers through Zigbee2MQTT."
+    supported_domains: list[str] = ["switch", "light", "fan", "lock", "climate", "cover"]
     connection_type: str = "lan"
 
     setup_guide: str = """## Setup
@@ -215,29 +233,27 @@ class Zigbee2MqttProtocol(IJarvisDeviceProtocol):
 
         devices: list[DiscoveredDevice] = []
         for ieee, dev in service.get_all_devices().items():
-            domain: str | None = classify_device(dev)
-            if domain is None:
-                continue
-
             definition: dict[str, Any] = dev.get("definition") or {}
             name: str = str(dev.get("friendly_name") or ieee)
-            devices.append(
-                DiscoveredDevice(
-                    entity_id=entity_id_for(ieee),
-                    name=name,
-                    domain=domain,
-                    protocol=self.protocol_name,
-                    manufacturer=str(definition.get("vendor") or dev.get("manufacturer") or ""),
-                    model=str(definition.get("model") or dev.get("model_id") or ""),
-                    extra={
-                        "ieee_address": ieee,
-                        "friendly_name": name,
-                        "network_address": dev.get("network_address"),
-                        "device_type": dev.get("type"),
-                        "power_source": dev.get("power_source"),
-                    },
+            parts: list[tuple[str, str | None]] = device_parts(dev)
+            for domain, sub in parts:
+                devices.append(
+                    DiscoveredDevice(
+                        entity_id=entity_id_for(ieee, sub),
+                        name=part_name(name, domain if len(parts) > 1 else None),
+                        domain=domain,
+                        protocol=self.protocol_name,
+                        manufacturer=str(definition.get("vendor") or dev.get("manufacturer") or ""),
+                        model=str(definition.get("model") or dev.get("model_id") or ""),
+                        extra={
+                            "ieee_address": ieee,
+                            "friendly_name": name,
+                            "network_address": dev.get("network_address"),
+                            "device_type": dev.get("type"),
+                            "power_source": dev.get("power_source"),
+                        },
+                    )
                 )
-            )
 
         logger.info(f"Zigbee2MQTT discovery complete: {len(devices)} device(s)")
         return devices
@@ -264,7 +280,7 @@ class Zigbee2MqttProtocol(IJarvisDeviceProtocol):
                 error=f"Device {ieee} not found in Zigbee2MQTT",
             )
 
-        domain: str = classify_device(dev) or device.domain
+        domain: str = domain_for_entity(dev, device.entity_id) or device.domain
         payload, error = _resolve_action(domain, action, params, dev)
         if payload is None:
             return DeviceControlResult(
@@ -295,9 +311,9 @@ class Zigbee2MqttProtocol(IJarvisDeviceProtocol):
             return {"error": f"Device {ieee} not in cache, run discovery first"}
 
         domain: str = (
-            (device.domain if device else None)
+            domain_for_entity(dev, entity_id)
+            or (device.domain if device else None)
             or kwargs.get("domain")
-            or classify_device(dev)
             or "switch"
         )
         name: str = str(dev.get("friendly_name") or ieee)

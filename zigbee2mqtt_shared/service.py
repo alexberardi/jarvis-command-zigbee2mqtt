@@ -59,10 +59,15 @@ _EXPOSE_TO_DOMAIN: dict[str, str] = {
     "lock": "lock",
     "climate": "climate",
     "cover": "cover",
+    "fan": "fan",
 }
 
 # First match wins
-_DOMAIN_PRIORITY: list[str] = ["lock", "climate", "cover", "light", "switch"]
+_DOMAIN_PRIORITY: list[str] = ["lock", "climate", "cover", "light", "switch", "fan"]
+
+# Domains split out as their own Jarvis device when a Zigbee device also has another
+# (e.g. Inovelli's VZM36 canopy module: a light and a fan). Its entity id gets "_<domain>".
+_SPLIT_DOMAINS: tuple[str, ...] = ("fan",)
 
 _BRIGHTNESS_DEFAULT_MAX: int = 254
 
@@ -71,21 +76,31 @@ _BRIGHTNESS_DEFAULT_MAX: int = 254
 # Helpers
 # ---------------------------------------------------------------------------
 
-def entity_id_for(ieee: str) -> str:
-    """Stable entity id from an IEEE address ('0x00158d...' -> 'zigbee_00158d...')."""
-    return ENTITY_PREFIX + ieee.lower().replace("0x", "", 1)
+def entity_id_for(ieee: str, sub: str | None = None) -> str:
+    """Stable entity id from an IEEE address ('0x00158d...' -> 'zigbee_00158d...'), with
+    '_<sub>' for a split-out part of the device ('zigbee_00158d..._fan')."""
+    base: str = ENTITY_PREFIX + ieee.lower().replace("0x", "", 1)
+    return f"{base}_{sub}" if sub else base
+
+
+def _entity_tail(entity_id: str) -> str | None:
+    # Accept "zigbee_xxx[_sub]" or "<domain>.zigbee_xxx[_sub]"
+    tail: str = (entity_id or "").rsplit(".", 1)[-1]
+    if not tail.startswith(ENTITY_PREFIX):
+        return None
+    return tail[len(ENTITY_PREFIX):] or None
 
 
 def ieee_from_entity_id(entity_id: str) -> str | None:
     """Inverse of entity_id_for."""
-    if not entity_id:
-        return None
-    # Accept "zigbee_xxx" or "<domain>.zigbee_xxx"
-    tail: str = entity_id.rsplit(".", 1)[-1]
-    if not tail.startswith(ENTITY_PREFIX):
-        return None
-    rest: str = tail[len(ENTITY_PREFIX):]
-    return f"0x{rest}" if rest else None
+    rest: str | None = _entity_tail(entity_id)
+    return f"0x{rest.split('_', 1)[0]}" if rest else None
+
+
+def sub_from_entity_id(entity_id: str) -> str | None:
+    """The split-out part an entity id names ('fan'), or None for the device's main part."""
+    rest: str | None = _entity_tail(entity_id)
+    return rest.split("_", 1)[1] if rest and "_" in rest else None
 
 
 def iter_exposes(exposes: list[dict[str, Any]] | None) -> Iterator[dict[str, Any]]:
@@ -116,13 +131,34 @@ def find_expose(device: dict[str, Any] | None, prop: str) -> dict[str, Any] | No
 
 
 def classify_device(device: dict[str, Any]) -> str | None:
-    """Determine the Jarvis domain for a Zigbee2MQTT device, or None to skip it."""
-    if device.get("type") == "Coordinator":
-        return None
-    if device.get("disabled"):
-        return None
-    if device.get("supported") is False:
-        return None
+    """Determine the main Jarvis domain for a Zigbee2MQTT device, or None to skip it."""
+    parts: list[tuple[str, str | None]] = device_parts(device)
+    return parts[0][0] if parts else None
+
+
+def device_parts(device: dict[str, Any]) -> list[tuple[str, str | None]]:
+    """The Jarvis devices one Zigbee2MQTT device becomes, as (domain, sub): the main domain
+    (sub None) first, then each split-out domain it also has (sub = the domain)."""
+    found: list[str] = _found_domains(device)
+    if not found:
+        return []
+    main: str = found[0]
+    return [(main, None)] + [(d, d) for d in found[1:] if d in _SPLIT_DOMAINS]
+
+
+def domain_for_entity(device: dict[str, Any], entity_id: str) -> str | None:
+    """The domain an entity id of this device controls."""
+    sub: str | None = sub_from_entity_id(entity_id)
+    for domain, part in device_parts(device):
+        if part == sub:
+            return domain
+    return None
+
+
+def _found_domains(device: dict[str, Any]) -> list[str]:
+    """The Jarvis domains a device exposes, in _DOMAIN_PRIORITY order."""
+    if device.get("type") == "Coordinator" or device.get("disabled") or device.get("supported") is False:
+        return []
 
     found: set[str] = set()
     for expose in device_exposes(device):
@@ -132,10 +168,12 @@ def classify_device(device: dict[str, Any]) -> str | None:
         if domain:
             found.add(domain)
 
-    for domain in _DOMAIN_PRIORITY:
-        if domain in found:
-            return domain
-    return None
+    return [d for d in _DOMAIN_PRIORITY if d in found]
+
+
+def part_name(name: str, domain: str | None) -> str:
+    """A part's name when a device has several: 'Living Room' + 'fan' -> 'Living Room Fan'."""
+    return f"{name} {domain.title()}" if domain else name
 
 
 def brightness_max(device: dict[str, Any] | None) -> int:
@@ -177,6 +215,13 @@ def extract_state(
                 pass
         if raw.get("color_temp") is not None:
             state["color_temp"] = raw.get("color_temp")
+
+    elif domain == "fan":
+        value = str(raw.get("fan_state", "")).upper()
+        if value in ("ON", "OFF"):
+            state["state"] = value.lower()
+        if raw.get("fan_mode") is not None:
+            state["mode"] = raw.get("fan_mode")
 
     elif domain == "lock":
         lock_state: str = str(raw.get("lock_state", "")).lower()
@@ -242,6 +287,8 @@ def _summarize(state: dict[str, Any], domain: str) -> str:
     value: str = str(state.get("state", "unknown"))
     if domain == "light" and "brightness" in state:
         return f"on ({state['brightness']}%)"
+    if domain == "fan" and value == "on" and state.get("mode"):
+        return f"on ({state['mode']})"
     if domain == "cover" and "position" in state:
         return f"open ({round(state['position'])}%)"
     if domain == "climate" and state.get("target_temperature") is not None:
@@ -488,19 +535,18 @@ class Zigbee2MqttService:
         """Cached Zigbee data for voice request context."""
         devices: list[dict[str, Any]] = []
         for ieee, device in self._devices.items():
-            domain: str | None = classify_device(device)
-            if domain is None:
-                continue
             name: str = str(device.get("friendly_name") or ieee)
-            state: dict[str, Any] = extract_state(
-                device, domain, self._states.get(name), self._availability.get(name),
-            )
-            devices.append({
-                "entity_id": f"{domain}.{entity_id_for(ieee)}",
-                "name": name,
-                "domain": domain,
-                "state": _summarize(state, domain),
-            })
+            parts: list[tuple[str, str | None]] = device_parts(device)
+            for domain, sub in parts:
+                state: dict[str, Any] = extract_state(
+                    device, domain, self._states.get(name), self._availability.get(name),
+                )
+                devices.append({
+                    "entity_id": f"{domain}.{entity_id_for(ieee, sub)}",
+                    "name": part_name(name, domain if len(parts) > 1 else None),
+                    "domain": domain,
+                    "state": _summarize(state, domain),
+                })
 
         return {
             "devices": devices,
