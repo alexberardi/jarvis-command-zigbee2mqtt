@@ -176,6 +176,20 @@ def part_name(name: str, domain: str | None) -> str:
     return f"{name} {domain.title()}" if domain else name
 
 
+_SPEED_ORDER: tuple[str, ...] = ("low", "medium", "high")
+
+
+def fan_speeds(device: dict[str, Any] | None) -> list[str]:
+    """The speeds a fan can be set to (its fan_mode values but off/on, which the power
+    buttons cover), low to high first, then the device's own extras (e.g. 'smart')."""
+    expose: dict[str, Any] | None = find_expose(device, "fan_mode")
+    values: Any = expose.get("values") if expose else None
+    if not isinstance(values, list):
+        return []
+    named: list[str] = [str(v) for v in values if str(v) not in ("off", "on")]
+    return [v for v in _SPEED_ORDER if v in named] + [v for v in named if v not in _SPEED_ORDER]
+
+
 def brightness_max(device: dict[str, Any] | None) -> int:
     expose: dict[str, Any] | None = find_expose(device, "brightness")
     if expose:
@@ -222,6 +236,9 @@ def extract_state(
             state["state"] = value.lower()
         if raw.get("fan_mode") is not None:
             state["mode"] = raw.get("fan_mode")
+        speeds: list[str] = fan_speeds(device)
+        if speeds:
+            state["modes"] = speeds
 
     elif domain == "lock":
         lock_state: str = str(raw.get("lock_state", "")).lower()

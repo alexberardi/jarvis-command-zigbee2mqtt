@@ -55,7 +55,8 @@ def test_fan_actions():
 
 def test_fan_state():
     raw = {"fan_state": "ON", "fan_mode": "medium", "state": "OFF", "brightness": 127}
-    assert extract_state(CANOPY, "fan", raw, True) == {"state": "on", "mode": "medium"}
+    assert extract_state(CANOPY, "fan", raw, True) == {
+        "state": "on", "mode": "medium", "modes": ["low", "medium", "high", "smart"]}
     assert extract_state(CANOPY, "light", raw, True)["state"] == "off"
 
 
