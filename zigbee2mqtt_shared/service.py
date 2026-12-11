@@ -49,7 +49,10 @@ ENTITY_PREFIX: str = "zigbee_"
 _DEFAULT_MAX_AGE_SECONDS: int = 300
 _FETCH_TIMEOUT_SECONDS: float = 15.0
 _IDLE_AFTER_DEVICES_SECONDS: float = 0.8
-_CONFIRM_WAIT_SECONDS: float = 2.0
+# Zigbee2MQTT publishes the device's state once the device acknowledges a set (well under a
+# second on a healthy mesh); an unreachable device errors only after ~20 s of retries.
+_CONFIRM_WAIT_SECONDS: float = 5.0
+NO_ANSWER: str = "The device didn't answer. It may have lost power or be out of range of the Zigbee network."
 _MAX_WS_SIZE: int = 10_000_000
 
 # Zigbee2MQTT top-level expose type -> Jarvis domain
@@ -483,6 +486,8 @@ class Zigbee2MqttService:
 
         Returns (True, None) on success, (False, message) on failure. Sleepy
         battery devices may not report back; that is still treated as success.
+        A mains-powered device that doesn't answer is a failure: Zigbee2MQTT
+        only logs its error after ~20 s of retries, long after we stop waiting.
         """
         url: str | None = self._build_url()
         if not url:
@@ -521,18 +526,29 @@ class Zigbee2MqttService:
                         merged: dict[str, Any] = dict(self._states.get(friendly_name, {}))
                         merged.update(msg_payload)
                         self._states[friendly_name] = merged
-                        break
+                        logger.info("Zigbee2MQTT set confirmed", device=friendly_name)
+                        return True, None
                     if topic == "bridge/logging" and isinstance(msg_payload, dict):
                         if (
                             str(msg_payload.get("level", "")).lower() == "error"
                             and friendly_name in str(msg_payload.get("message", ""))
                         ):
                             return False, str(msg_payload.get("message"))
-            logger.info("Zigbee2MQTT set sent", device=friendly_name)
-            return True, None
+            if self._sleepy(friendly_name):
+                logger.info("Zigbee2MQTT set sent (battery device, not confirmed)", device=friendly_name)
+                return True, None
+            logger.warning("Zigbee2MQTT set not confirmed", device=friendly_name)
+            return False, NO_ANSWER
         except Exception as e:
             logger.error("Zigbee2MQTT set error", error=str(e), device=friendly_name)
             return False, str(e)
+
+    def _sleepy(self, friendly_name: str) -> bool:
+        """A battery device may hold a set until it next wakes, so silence is not a failure."""
+        for dev in self._devices.values():
+            if friendly_name in (dev.get("friendly_name"), dev.get("ieee_address")):
+                return str(dev.get("power_source") or "").lower() == "battery"
+        return False
 
     # -- cache accessors ---------------------------------------------------
 
