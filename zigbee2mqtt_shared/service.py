@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 import json
 from datetime import datetime, timezone
-from typing import Any, Iterator, Optional
+from typing import Any, AsyncIterator, Iterator, Optional
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
 try:
@@ -54,6 +54,11 @@ _IDLE_AFTER_DEVICES_SECONDS: float = 0.8
 _CONFIRM_WAIT_SECONDS: float = 5.0
 NO_ANSWER: str = "The device didn't answer. It may have lost power or be out of range of the Zigbee network."
 _MAX_WS_SIZE: int = 10_000_000
+# watch_states: the first retry after a drop (doubling to the max), and how often an
+# unconfigured URL is looked at again.
+_WATCH_RETRY_SECONDS: float = 5.0
+_WATCH_RETRY_MAX_SECONDS: float = 300.0
+_WATCH_UNCONFIGURED_SECONDS: float = 60.0
 
 # Zigbee2MQTT top-level expose type -> Jarvis domain
 _EXPOSE_TO_DOMAIN: dict[str, str] = {
@@ -551,6 +556,74 @@ class Zigbee2MqttService:
         return False
 
     # -- cache accessors ---------------------------------------------------
+
+    # -- live changes (SDK 0.32.0 watch_states) ----------------------------
+
+    async def watch_states(self) -> AsyncIterator[str]:
+        """The entity id of each Jarvis device whose state changes, for as long as it runs.
+
+        One WebSocket held open, reconnecting after a drop with a growing delay. Never returns
+        on its own: the node counts a watcher that keeps ending as a failing package, and an
+        unconfigured URL is waited out the same way."""
+        delay: float = _WATCH_RETRY_SECONDS
+        while True:
+            url: str | None = self._build_url()
+            if not url:
+                await asyncio.sleep(_WATCH_UNCONFIGURED_SECONDS)
+                continue
+            try:
+                import websockets
+
+                async with websockets.connect(url, max_size=_MAX_WS_SIZE, close_timeout=5) as ws:
+                    logger.info("Zigbee2MQTT watching for changes", host=self._host_for_log(url))
+                    delay = _WATCH_RETRY_SECONDS
+                    while True:
+                        parsed = _parse_message(await ws.recv())
+                        if parsed is not None:
+                            for entity_id in self._note(*parsed):
+                                yield entity_id
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                logger.warning("Zigbee2MQTT watch dropped", error=str(e), error_type=type(e).__name__)
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, _WATCH_RETRY_MAX_SECONDS)
+
+    def _note(self, topic: str, payload: Any) -> list[str]:
+        """Apply one message to the cache; the entity ids whose Jarvis state it changed."""
+        if topic == "bridge/devices":
+            if isinstance(payload, list):
+                self._devices = {
+                    str(d["ieee_address"]).lower(): d
+                    for d in payload if isinstance(d, dict) and d.get("ieee_address")
+                }
+            return []
+        if topic.startswith("bridge/") or topic.endswith(("/set", "/get")):
+            return []
+        name: str = topic
+        before_raw: dict[str, Any] = self._states.get(name, {})
+        before_up: bool | None = self._availability.get(name)
+        if topic.endswith("/availability"):
+            if not isinstance(payload, dict):
+                return []
+            name = topic[: -len("/availability")]
+            before_raw, before_up = self._states.get(name, {}), self._availability.get(name)
+            self._availability[name] = str(payload.get("state", "")).lower() == "online"
+        elif isinstance(payload, dict):
+            self._states[name] = payload
+        else:
+            return []
+        device = next((d for d in self._devices.values() if d.get("friendly_name") == name), None)
+        if device is None:
+            return []
+        ieee: str = str(device["ieee_address"]).lower()
+        after_raw, after_up = self._states.get(name, {}), self._availability.get(name)
+        # Only what a Jarvis device shows counts: link quality and the like change all the time.
+        return [
+            entity_id_for(ieee, sub)
+            for domain, sub in device_parts(device)
+            if extract_state(device, domain, before_raw, before_up) != extract_state(device, domain, after_raw, after_up)
+        ]
 
     def get_device(self, ieee: str) -> dict[str, Any] | None:
         return self._devices.get(ieee.lower())

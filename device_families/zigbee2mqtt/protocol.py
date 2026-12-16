@@ -226,6 +226,12 @@ class Zigbee2MqttProtocol(IJarvisDeviceProtocol):
             IJarvisButton(button_text="Unlock", button_action="unlock", button_type="secondary", button_icon="lock-open-variant"),
         ]
 
+    async def watch_states(self):
+        """Each device whose state changes, as Zigbee2MQTT reports it (SDK 0.32.0): a chart
+        records the change at once instead of at the next 5-minute reading."""
+        async for entity_id in Zigbee2MqttService().watch_states():
+            yield entity_id
+
     async def discover(self, timeout: int = 5) -> list[DiscoveredDevice]:
         logger.info("Zigbee2MQTT discover() called", timeout=timeout)
         service: Zigbee2MqttService = Zigbee2MqttService()
